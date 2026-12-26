@@ -19,6 +19,15 @@ import (
 )
 
 func main() {
+	cfgPath, err := config.ResolveConfigPath()
+	if err != nil {
+		log.Fatalf("resolve config path: %v", err)
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		log.Fatalf("load config: %v", err)
+	}
+
 	sockPath := config.ResolveSocketPath()
 
 	if err := os.MkdirAll(filepath.Dir(sockPath), 0o700); err != nil {
@@ -62,7 +71,10 @@ func main() {
 		syscall.SIGTERM,
 	)
 	store := state.New(64)
-	go store.Run(ctx)
+	go store.Run(ctx, cfg, func(line string) {
+		// TODO: Temporary until setting up 'FIFO sink fan-out'
+		log.Printf("RENDER: %s", line)
+	})
 
 	defer stop()
 

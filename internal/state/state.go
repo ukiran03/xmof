@@ -2,8 +2,12 @@ package state
 
 import (
 	"context"
+	"fmt"
 	"maps"
+	"strings"
+	"time"
 
+	"github.com/ukiran03/xmof/internal/config"
 	"github.com/ukiran03/xmof/internal/protocol"
 )
 
@@ -23,19 +27,51 @@ func New(bufferSize int) *Store {
 	}
 }
 
-// Run starts the single-owner actor loop. It blocks until ctx is canceled.
-func (s *Store) Run(ctx context.Context) {
+// Run starts the single-owner actor loop with debounced rendering.
+// It blocks until ctx is canceled.
+func (s *Store) Run(
+	ctx context.Context,
+	cfg config.Config,
+	onRender func(line string),
+) {
 	data := make(
 		map[string]string,
 	) // NOTE: enforcing ownership at compile/scope time.
+
+	timer := time.NewTimer(0) // a nil initially
+	if !timer.Stop() {
+		<-timer.C
+	}
+	defer timer.Stop()
+
+	var timerC <-chan time.Time
+	dirty := false
+
+	scheduleRender := func() {
+		if !dirty {
+			dirty = true
+			timer.Reset(cfg.DebounceDuration())
+			timerC = timer.C
+		}
+	}
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
 
+		case <-timerC:
+			timerC = nil
+			dirty = false
+			if onRender != nil {
+				onRender(renderLine(data, cfg.Layout))
+			}
+
 		case cmd := <-s.Cmds:
-			resp := handleCommand(data, cmd)
+			resp, changed := handleCommand(data, cmd)
+			if changed {
+				scheduleRender()
+			}
 			if cmd.Reply != nil {
 				cmd.Reply <- resp
 			}
@@ -46,17 +82,21 @@ func (s *Store) Run(ctx context.Context) {
 func handleCommand(
 	data map[string]string,
 	cmd protocol.Command,
-) protocol.Response {
+) (protocol.Response, bool) {
 	switch cmd.Verb {
 	case protocol.VerbSet:
+		if prev, exists := data[cmd.Key]; exists && prev == cmd.Value {
+			return protocol.Response{OK: true}, false // skip redundant render
+		}
 		data[cmd.Key] = cmd.Value
-		// TODO: mark dirty = true and kick the debounce timer here
-		return protocol.Response{OK: true}
+		return protocol.Response{OK: true}, true
 
 	case protocol.VerbUnset:
+		if _, exists := data[cmd.Key]; !exists {
+			return protocol.Response{OK: true}, false
+		}
 		delete(data, cmd.Key)
-		// TODO: mark dirty = true here too,
-		return protocol.Response{OK: true}
+		return protocol.Response{OK: true}, true
 
 	case protocol.VerbGet:
 		val, ok := data[cmd.Key]
@@ -65,29 +105,42 @@ func handleCommand(
 				OK:      false,
 				ErrCode: protocol.ErrNotFound,
 				Message: "key not found: " + cmd.Key,
-			}
+			}, false
 		}
-		return protocol.Response{OK: true, Message: val}
+		return protocol.Response{OK: true, Message: val}, false
 
 	case protocol.VerbGetAll:
 		// Clone the map so handleConn never races with the owner loop.
 		return protocol.Response{
 			OK:      true,
 			Entries: maps.Clone(data),
-		}
+		}, false
 
 	case protocol.VerbPing:
-		return protocol.Response{OK: true, Message: "PONG"}
+		return protocol.Response{OK: true, Message: "PONG"}, false
 
 	case protocol.VerbReload:
-		// TODO: config hot-reload
-		return protocol.Response{OK: true}
+		// TODO: wire config hot-reload here, later
+		return protocol.Response{OK: true}, false
 
 	default:
 		return protocol.Response{
 			OK:      false,
 			ErrCode: protocol.ErrBadReq,
 			Message: "unsupported command",
+		}, false
+	}
+}
+
+// renderLine joins present, non-empty module key-value pairs in the configured
+// layout order.
+// TODO: this is going to be modified respective to each module, later
+func renderLine(data map[string]string, layout config.LayoutConfig) string {
+	var parts []string
+	for _, key := range layout.Order {
+		if val, ok := data[key]; ok && val != "" {
+			parts = append(parts, fmt.Sprintf("%s: %s", key, val))
 		}
 	}
+	return strings.Join(parts, layout.Separator) + "\n"
 }
