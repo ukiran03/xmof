@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"net"
@@ -14,15 +13,13 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ukiran03/xmof/internal/config"
 	"github.com/ukiran03/xmof/internal/protocol"
 	"github.com/ukiran03/xmof/internal/state"
 )
 
 func main() {
-	sockPath, err := resolveSocketPath()
-	if err != nil {
-		log.Fatalf("resolve socket path: %v", err)
-	}
+	sockPath := config.ResolveSocketPath()
 
 	if err := os.MkdirAll(filepath.Dir(sockPath), 0o700); err != nil {
 		log.Fatalf("mkdir runtime dir: %v", err)
@@ -144,15 +141,4 @@ func handleConn(
 		_, _ = io.WriteString(conn, res.Format())
 	case <-ctx.Done():
 	}
-}
-
-func resolveSocketPath() (string, error) {
-	if dir := os.Getenv("XDG_RUNTIME_DIR"); dir != "" {
-		return filepath.Join(dir, "xmofd", "control.sock"), nil
-	}
-	return filepath.Join(
-		os.TempDir(),
-		fmt.Sprintf("xmofd-%d", os.Getuid()),
-		"control.sock",
-	), nil
 }
