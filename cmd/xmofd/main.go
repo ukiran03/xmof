@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ukiran03/xmof/internal/protocol"
+	"github.com/ukiran03/xmof/internal/state"
 )
 
 func main() {
@@ -63,6 +64,9 @@ func main() {
 		syscall.SIGINT,
 		syscall.SIGTERM,
 	)
+	store := state.New(64)
+	go store.Run(ctx)
+
 	defer stop()
 
 	// Close the listener when a termination signal arrives so Accept()
@@ -87,11 +91,15 @@ func main() {
 			log.Printf("accept error: %v", err)
 			continue
 		}
-		go handleConn(conn)
+		go handleConn(ctx, conn, store.Cmds)
 	}
 }
 
-func handleConn(conn net.Conn) {
+func handleConn(
+	ctx context.Context,
+	conn net.Conn,
+	cmds chan<- protocol.Command,
+) {
 	defer conn.Close()
 
 	// Prevent a stalled client from holding a goroutine forever.
@@ -119,15 +127,23 @@ func handleConn(conn net.Conn) {
 		return
 	}
 
-	// Placeholder until Step 4 (singer-owner state goroutine) is wired in
-	log.Printf(
-		"recieved cmd: verb=%s key=%s val=%q",
-		cmd.Verb,
-		cmd.Key,
-		cmd.Value,
-	)
+	// Buffered size 1 so the owner goroutine never blocks if this client
+	// vanishes.
+	reply := make(chan protocol.Response, 1)
+	cmd.Reply = reply
 
-	_, _ = io.WriteString(conn, protocol.Response{OK: true}.Format())
+	// Enqueue command without hanging during daemon shutdown.
+	select {
+	case cmds <- cmd:
+	case <-ctx.Done():
+		return
+	}
+
+	select {
+	case res := <-reply:
+		_, _ = io.WriteString(conn, res.Format())
+	case <-ctx.Done():
+	}
 }
 
 func resolveSocketPath() (string, error) {
