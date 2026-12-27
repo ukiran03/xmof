@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"syscall"
 	"time"
 
 	"github.com/ukiran03/xmof/internal/config"
@@ -79,8 +78,8 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(
 		context.Background(),
-		syscall.SIGINT,
-		syscall.SIGTERM,
+		unix.SIGINT,
+		unix.SIGTERM,
 	)
 	defer stop()
 
@@ -154,7 +153,8 @@ func handleConn(
 	// Prevent a stalled client from holding a goroutine forever.
 	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 
-	reader := bufio.NewReaderSize(conn, protocol.MaxLineLen+1)
+	limited := io.LimitReader(conn, protocol.MaxLineLen+1)
+	reader := bufio.NewReaderSize(limited, protocol.MaxLineLen+1)
 	line, err := reader.ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
 		resp := protocol.Response{

@@ -39,7 +39,7 @@ func (s *Store) Run(
 		map[string]string,
 	) // NOTE: enforcing ownership at compile/scope time.
 
-	timer := time.NewTimer(0) // a nil initially
+	timer := time.NewTimer(0)
 	if !timer.Stop() {
 		<-timer.C
 	}
@@ -151,10 +151,6 @@ func handleCommand(
 
 	case protocol.VerbPing:
 		return protocol.Response{OK: true, Message: "PONG"}, false
-
-	case protocol.VerbReload:
-		// TODO: wire config hot-reload here, later
-		return protocol.Response{OK: true}, false
 
 	default:
 		return protocol.Response{
