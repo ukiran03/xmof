@@ -15,6 +15,7 @@ import (
 
 	"github.com/ukiran03/xmof/internal/config"
 	"github.com/ukiran03/xmof/internal/protocol"
+	"github.com/ukiran03/xmof/internal/sink"
 	"github.com/ukiran03/xmof/internal/state"
 )
 
@@ -70,11 +71,15 @@ func main() {
 		syscall.SIGINT,
 		syscall.SIGTERM,
 	)
+
+	sinks, err := sink.NewManager(cfg.Pipes)
+	if err != nil {
+		log.Fatalf("init sinks: %v", err)
+	}
+	sinks.Start(ctx)
+
 	store := state.New(64)
-	go store.Run(ctx, cfg, func(line string) {
-		// TODO: Temporary until setting up 'FIFO sink fan-out'
-		log.Printf("RENDER: %s", line)
-	})
+	go store.Run(ctx, cfg, sinks.Broadcast)
 
 	defer stop()
 
