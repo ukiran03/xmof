@@ -33,6 +33,7 @@ func (s *Store) Run(
 	ctx context.Context,
 	cfg config.Config,
 	onRender func(line string),
+	onReload func() (config.Config, error),
 ) {
 	data := make(
 		map[string]string,
@@ -68,6 +69,38 @@ func (s *Store) Run(
 			}
 
 		case cmd := <-s.Cmds:
+			if cmd.Verb == protocol.VerbReload {
+				if onReload == nil {
+					if cmd.Reply != nil {
+						cmd.Reply <- protocol.Response{
+							OK:      false,
+							ErrCode: protocol.ErrReloadFail,
+							Message: "reload handler not configured",
+						}
+					}
+					continue
+				}
+
+				newCfg, err := onReload()
+				if err != nil {
+					if cmd.Reply != nil {
+						cmd.Reply <- protocol.Response{
+							OK:      false,
+							ErrCode: protocol.ErrReloadFail,
+							Message: err.Error(),
+						}
+					}
+					continue
+				}
+
+				cfg = newCfg
+				scheduleRender()
+				if cmd.Reply != nil {
+					cmd.Reply <- protocol.Response{OK: true}
+				}
+				continue
+			}
+
 			resp, changed := handleCommand(data, cmd)
 			if changed {
 				scheduleRender()

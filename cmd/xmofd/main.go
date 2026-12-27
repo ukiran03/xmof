@@ -17,6 +17,7 @@ import (
 	"github.com/ukiran03/xmof/internal/protocol"
 	"github.com/ukiran03/xmof/internal/sink"
 	"github.com/ukiran03/xmof/internal/state"
+	"golang.org/x/sys/unix"
 )
 
 func main() {
@@ -29,18 +30,28 @@ func main() {
 		log.Fatalf("load config: %v", err)
 	}
 
-	sockPath := config.ResolveSocketPath()
+	sockPath := cfg.SocketPath
+	if sockPath == "" {
+		sockPath = config.ResolveSocketPath()
+	}
+
+	// Validate and create FIFOs before binding the socket so a failure
+	// doesn't leave a stale socket behind (since log.Fatalf skips defers).
+	sinks, err := sink.NewManager(cfg.Pipes)
+	if err != nil {
+		log.Fatalf("init sinks: %v", err)
+	}
 
 	if err := os.MkdirAll(filepath.Dir(sockPath), 0o700); err != nil {
 		log.Fatalf("mkdir runtime dir: %v", err)
 	}
 
-	// Remove stale socket left behind by a previous crash
+	// Remove stale socket left behind by a previous crash.
 	if err := os.Remove(
 		sockPath,
 	); err != nil &&
 		!errors.Is(err, os.ErrNotExist) {
-		log.Fatalf("remove stable socket: %v", err)
+		log.Fatalf("remove stale socket: %v", err)
 	}
 
 	ln, err := net.Listen("unix", sockPath)
@@ -55,7 +66,7 @@ func main() {
 		log.Fatalf("chmod socket: %v", err)
 	}
 
-	// Clean up socket file on exit
+	// Clean up socket file on exit.
 	defer func() {
 		ln.Close()
 		if err := os.Remove(
@@ -71,17 +82,44 @@ func main() {
 		syscall.SIGINT,
 		syscall.SIGTERM,
 	)
+	defer stop()
 
-	sinks, err := sink.NewManager(cfg.Pipes)
-	if err != nil {
-		log.Fatalf("init sinks: %v", err)
-	}
 	sinks.Start(ctx)
 
 	store := state.New(64)
-	go store.Run(ctx, cfg, sinks.Broadcast)
 
-	defer stop()
+	onReload := func() (config.Config, error) {
+		newCfg, err := config.Load(cfgPath)
+		if err != nil {
+			log.Printf("reload failed: %v", err)
+			return config.Config{}, err
+		}
+		log.Printf("reloaded config from %s", cfgPath)
+		return newCfg, nil
+	}
+
+	go store.Run(ctx, cfg, sinks.Broadcast, onReload)
+
+	// Listen for SIGHUP and trigger the same RELOAD path through the actor
+	// loop.
+	hupCh := make(chan os.Signal, 1)
+	signal.Notify(hupCh, unix.SIGHUP)
+	defer signal.Stop(hupCh)
+
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-hupCh:
+				select {
+				case store.Cmds <- protocol.Command{Verb: protocol.VerbReload}:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+	}()
 
 	// Close the listener when a termination signal arrives so Accept()
 	// unblocks.
@@ -96,11 +134,8 @@ func main() {
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
-			if ctx.Err() != nil {
-				return // Expected error from closing listening on shutdown
-			}
-			if errors.Is(err, net.ErrClosed) {
-				return
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				return // Expected error from closing listener on shutdown
 			}
 			log.Printf("accept error: %v", err)
 			continue
