@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -20,10 +21,12 @@ type LayoutConfig struct {
 }
 
 type Config struct {
-	SocketPath string       `toml:"socket_path"`
-	DebounceMs int          `toml:"debounce_ms"`
-	Layout     LayoutConfig `toml:"layout"`
-	Pipes      []PipeConfig `toml:"pipes"`
+	ThemeFile  string                  `toml:"theme_file"`
+	SocketPath string                  `toml:"socket_path"`
+	DebounceMs int                     `toml:"debounce_ms"`
+	Layout     LayoutConfig            `toml:"layout"`
+	Pipes      []PipeConfig            `toml:"pipes"`
+	Modules    map[string]ModuleConfig `toml:"module"`
 }
 
 // ResolveConfigPath returns
@@ -55,6 +58,22 @@ func Load(path string) (Config, error) {
 	}
 	if cfg.Layout.Separator == "" {
 		cfg.Layout.Separator = " | "
+	}
+
+	if strings.HasPrefix(cfg.ThemeFile, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			cfg.ThemeFile = filepath.Join(home, cfg.ThemeFile[2:])
+		}
+	}
+
+	for name, m := range cfg.Modules {
+		if m.Key == "" {
+			m.Key = name
+		}
+		if m.Driver == "syspoll" && m.IntervalMs <= 0 {
+			m.IntervalMs = 2000
+		}
+		cfg.Modules[name] = m
 	}
 
 	return cfg, nil

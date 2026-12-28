@@ -2,13 +2,15 @@ package state
 
 import (
 	"context"
-	"fmt"
-	"maps"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/ukiran03/xmof/internal/config"
+	"github.com/ukiran03/xmof/internal/model"
 	"github.com/ukiran03/xmof/internal/protocol"
+	"github.com/ukiran03/xmof/internal/render"
+	"github.com/ukiran03/xmof/internal/theme"
 )
 
 // Store owns the module state map exclusively inside a single goroutine.
@@ -32,11 +34,12 @@ func New(bufferSize int) *Store {
 func (s *Store) Run(
 	ctx context.Context,
 	cfg config.Config,
+	thm theme.Theme,
 	onRender func(line string),
-	onReload func() (config.Config, error),
+	onReload func() (config.Config, theme.Theme, error),
 ) {
 	data := make(
-		map[string]string,
+		map[string]model.Reading,
 	) // NOTE: enforcing ownership at compile/scope time.
 
 	timer := time.NewTimer(0)
@@ -65,7 +68,7 @@ func (s *Store) Run(
 			timerC = nil
 			dirty = false
 			if onRender != nil {
-				onRender(renderLine(data, cfg.Layout))
+				onRender(renderLine(data, cfg, thm))
 			}
 
 		case cmd := <-s.Cmds:
@@ -81,7 +84,7 @@ func (s *Store) Run(
 					continue
 				}
 
-				newCfg, err := onReload()
+				newCfg, newThm, err := onReload()
 				if err != nil {
 					if cmd.Reply != nil {
 						cmd.Reply <- protocol.Response{
@@ -94,6 +97,7 @@ func (s *Store) Run(
 				}
 
 				cfg = newCfg
+				thm = newThm
 				scheduleRender()
 				if cmd.Reply != nil {
 					cmd.Reply <- protocol.Response{OK: true}
@@ -113,15 +117,17 @@ func (s *Store) Run(
 }
 
 func handleCommand(
-	data map[string]string,
+	data map[string]model.Reading,
 	cmd protocol.Command,
 ) (protocol.Response, bool) {
 	switch cmd.Verb {
 	case protocol.VerbSet:
-		if prev, exists := data[cmd.Key]; exists && prev == cmd.Value {
+		r := parseReading(cmd.Key, cmd.Value)
+		if prev, exists := data[cmd.Key]; exists && prev == r {
 			return protocol.Response{OK: true}, false // skip redundant render
 		}
-		data[cmd.Key] = cmd.Value
+
+		data[cmd.Key] = r
 		return protocol.Response{OK: true}, true
 
 	case protocol.VerbUnset:
@@ -132,7 +138,7 @@ func handleCommand(
 		return protocol.Response{OK: true}, true
 
 	case protocol.VerbGet:
-		val, ok := data[cmd.Key]
+		r, ok := data[cmd.Key]
 		if !ok {
 			return protocol.Response{
 				OK:      false,
@@ -140,14 +146,18 @@ func handleCommand(
 				Message: "key not found: " + cmd.Key,
 			}, false
 		}
-		return protocol.Response{OK: true, Message: val}, false
+		return protocol.Response{OK: true, Message: r.Value}, false
 
 	case protocol.VerbGetAll:
-		// Clone the map so handleConn never races with the owner loop.
-		return protocol.Response{
-			OK:      true,
-			Entries: maps.Clone(data),
-		}, false
+		entries := make(map[string]string, len(data))
+		for k, r := range data {
+			if r.State != "" {
+				entries[k] = r.Value + " " + r.State
+			} else {
+				entries[k] = r.Value
+			}
+		}
+		return protocol.Response{OK: true, Entries: entries}, false
 
 	case protocol.VerbPing:
 		return protocol.Response{OK: true, Message: "PONG"}, false
@@ -161,15 +171,57 @@ func handleCommand(
 	}
 }
 
-// renderLine joins present, non-empty module key-value pairs in the configured
-// layout order.
-// TODO: this is going to be modified respective to each module, later
-func renderLine(data map[string]string, layout config.LayoutConfig) string {
-	var parts []string
-	for _, key := range layout.Order {
-		if val, ok := data[key]; ok && val != "" {
-			parts = append(parts, fmt.Sprintf("%s: %s", key, val))
+func parseReading(key, raw string) model.Reading {
+	first, rest, hasRest := strings.Cut(strings.TrimSpace(raw), " ")
+	// Strip trailing '%' if a caller sends "85%" instead of "85"
+	numStr := strings.TrimSuffix(first, "%")
+
+	if pct, err := strconv.ParseFloat(numStr, 64); err == nil {
+		r := model.Reading{
+			Key:        key,
+			Value:      numStr,
+			Percent:    pct,
+			HasPercent: true,
 		}
+		if hasRest {
+			r.State = strings.TrimSpace(rest)
+		}
+		return r
 	}
-	return strings.Join(parts, layout.Separator) + "\n"
+	return model.Reading{Key: key, Value: raw}
+}
+
+func renderLine(
+	data map[string]model.Reading,
+	cfg config.Config,
+	thm theme.Theme,
+) string {
+	// Build a quick lookup from effective module key -> ModuleConfig
+	byKey := make(map[string]config.ModuleConfig, len(cfg.Modules))
+	for name, m := range cfg.Modules {
+		k := m.Key
+		if k == "" {
+			k = name
+		}
+		byKey[k] = m
+	}
+
+	var parts []string
+	for _, key := range cfg.Layout.Order {
+		r, ok := data[key]
+		if !ok || r.Value == "" {
+			continue
+		}
+		if mCfg, hasCfg := byKey[key]; hasCfg {
+			parts = append(
+				parts,
+				render.Format(r, mCfg, thm),
+			)
+		} else {
+			parts = append(parts, r.Value)
+		}
+
+	}
+
+	return strings.Join(parts, cfg.Layout.Separator) + "\n"
 }

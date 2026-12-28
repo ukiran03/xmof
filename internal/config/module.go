@@ -40,12 +40,3 @@ type ModuleConfig struct {
 	States     map[string]VisualStyle `toml:"states"`
 	Thresholds []Threshold            `toml:"thresholds"`
 }
-
-type Bundle struct {
-	ThemeFile  string                  `toml:"theme_file"`
-	SocketPath string                  `toml:"socket_path"`
-	DebounceMs int                     `toml:"debounce_ms"`
-	Layout     LayoutConfig            `toml:"layout"`
-	Pipes      []PipeConfig            `toml:"pipes"`
-	Modules    map[string]ModuleConfig `toml:"module"`
-}

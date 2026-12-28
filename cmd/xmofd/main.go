@@ -16,6 +16,7 @@ import (
 	"github.com/ukiran03/xmof/internal/protocol"
 	"github.com/ukiran03/xmof/internal/sink"
 	"github.com/ukiran03/xmof/internal/state"
+	"github.com/ukiran03/xmof/internal/theme"
 	"golang.org/x/sys/unix"
 )
 
@@ -28,6 +29,12 @@ func main() {
 	if err != nil {
 		log.Fatalf("load config: %v", err)
 	}
+
+	thm, err := theme.Load(cfg.ThemeFile)
+	if err != nil {
+		log.Fatalf("load theme: %v", err)
+	}
+	log.Printf("loaded %d theme colors from %s", len(thm), cfg.ThemeFile)
 
 	sockPath := cfg.SocketPath
 	if sockPath == "" {
@@ -87,17 +94,22 @@ func main() {
 
 	store := state.New(64)
 
-	onReload := func() (config.Config, error) {
+	onReload := func() (config.Config, theme.Theme, error) {
 		newCfg, err := config.Load(cfgPath)
 		if err != nil {
 			log.Printf("reload failed: %v", err)
-			return config.Config{}, err
+			return config.Config{}, nil, err
 		}
-		log.Printf("reloaded config from %s", cfgPath)
-		return newCfg, nil
+		newThm, err := theme.Load(newCfg.ThemeFile)
+		if err != nil {
+			log.Printf("reload theme failed: %v", err)
+			return config.Config{}, nil, err
+		}
+		log.Printf("reloaded config and theme (%s)", newCfg.ThemeFile)
+		return newCfg, newThm, nil
 	}
 
-	go store.Run(ctx, cfg, sinks.Broadcast, onReload)
+	go store.Run(ctx, cfg, thm, sinks.Broadcast, onReload)
 
 	// Listen for SIGHUP and trigger the same RELOAD path through the actor
 	// loop.
