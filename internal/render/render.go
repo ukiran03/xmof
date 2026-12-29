@@ -14,8 +14,12 @@ import (
 func Format(r model.Reading, cfg config.ModuleConfig, th theme.Theme) string {
 	style := ResolveStyle(r, cfg)
 
-	// Color the icon independently (if present and color resolves)
 	icon := style.Icon
+	// Wrap icon in <fn=N> and <fc=...> (if set).
+	if icon != "" && style.IconFont > 0 {
+		icon = fmt.Sprintf("<fn=%d>%s</fn>", style.IconFont, icon)
+	}
+	// Color the icon(+font) independently (if present and color resolves)
 	if hex := th.Color(style.IconColor); hex != "" && icon != "" {
 		icon = fmt.Sprintf("<fc=%s>%s</fc>", hex, icon)
 	}
@@ -46,6 +50,7 @@ func ResolveStyle(
 		Icon:      cfg.DefaultIcon,
 		IconColor: cfg.DefaultIconColor,
 		TextColor: cfg.DefaultTextColor,
+		IconFont:  cfg.DefaultIconFont,
 	}
 
 	// Layer 2: highest MinPercent threshold, satisfies r.Percent >= MinPercent.
@@ -90,5 +95,9 @@ func mergeStyle(base, override config.VisualStyle) config.VisualStyle {
 	if override.TextColor != "" {
 		base.TextColor = override.TextColor
 	}
+	if override.IconFont > 0 {
+		base.IconFont = override.IconFont
+	}
+
 	return base
 }

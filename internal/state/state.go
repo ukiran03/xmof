@@ -196,7 +196,6 @@ func renderLine(
 	cfg config.Config,
 	thm theme.Theme,
 ) string {
-	// Build a quick lookup from effective module key -> ModuleConfig
 	byKey := make(map[string]config.ModuleConfig, len(cfg.Modules))
 	for name, m := range cfg.Modules {
 		k := m.Key
@@ -208,19 +207,27 @@ func renderLine(
 
 	var parts []string
 	for _, key := range cfg.Layout.Order {
+		mCfg, hasCfg := byKey[key]
+
+		// Static modules (like separators) always render from config.toml
+		// without needing an entry in `data`.
+		if hasCfg && mCfg.Driver == "static" {
+			parts = append(
+				parts,
+				render.Format(model.Reading{Key: key}, mCfg, thm),
+			)
+			continue
+		}
+
 		r, ok := data[key]
 		if !ok || r.Value == "" {
 			continue
 		}
-		if mCfg, hasCfg := byKey[key]; hasCfg {
-			parts = append(
-				parts,
-				render.Format(r, mCfg, thm),
-			)
+		if hasCfg {
+			parts = append(parts, render.Format(r, mCfg, thm))
 		} else {
 			parts = append(parts, r.Value)
 		}
-
 	}
 
 	return strings.Join(parts, cfg.Layout.Separator) + "\n"

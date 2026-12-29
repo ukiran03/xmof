@@ -10,6 +10,7 @@ type VisualStyle struct {
 	Icon      string `toml:"icon"`
 	IconColor string `toml:"icon_color"`
 	TextColor string `toml:"text_color"`
+	IconFont  int    `toml:"icon_font"` // 0 = default, 1 = iconFont, 2 = faFont
 }
 
 // Threshold applies a VisualStyle override when Reading.Percent >= MinPercent.
@@ -35,6 +36,7 @@ type ModuleConfig struct {
 	DefaultIcon      string `toml:"default_icon"`
 	DefaultIconColor string `toml:"default_icon_color"`
 	DefaultTextColor string `toml:"default_text_color"`
+	DefaultIconFont  int    `toml:"default_icon_font"`
 
 	// Conditional overrides
 	States     map[string]VisualStyle `toml:"states"`

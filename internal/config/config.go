@@ -56,9 +56,6 @@ func Load(path string) (Config, error) {
 	if cfg.DebounceMs <= 0 {
 		cfg.DebounceMs = 8
 	}
-	if cfg.Layout.Separator == "" {
-		cfg.Layout.Separator = " | "
-	}
 
 	if strings.HasPrefix(cfg.ThemeFile, "~/") {
 		if home, err := os.UserHomeDir(); err == nil {
