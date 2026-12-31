@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ukiran03/xmof/internal/config"
+	"github.com/ukiran03/xmof/internal/monitor"
 	"github.com/ukiran03/xmof/internal/protocol"
 	"github.com/ukiran03/xmof/internal/sink"
 	"github.com/ukiran03/xmof/internal/state"
@@ -94,6 +95,9 @@ func main() {
 
 	store := state.New(64)
 
+	monMgr := monitor.NewManager(store.Cmds)
+	go monMgr.Run(ctx, cfg)
+
 	onReload := func() (config.Config, theme.Theme, error) {
 		newCfg, err := config.Load(cfgPath)
 		if err != nil {
@@ -105,7 +109,12 @@ func main() {
 			log.Printf("reload theme failed: %v", err)
 			return config.Config{}, nil, err
 		}
-		log.Printf("reloaded config and theme (%s)", newCfg.ThemeFile)
+
+		monMgr.Reload(newCfg)
+		log.Printf(
+			"reloaded config, theme (%s), and monitors",
+			newCfg.ThemeFile,
+		)
 		return newCfg, newThm, nil
 	}
 

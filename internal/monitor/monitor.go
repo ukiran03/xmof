@@ -1,3 +1,5 @@
+// Package monitor implements built-in status monitors (CPU, memory, battery)
+// that read directly from /proc and /sys and emit SET commands to the Store.
 package monitor
 
 import (
@@ -12,51 +14,111 @@ import (
 	"github.com/ukiran03/xmof/internal/protocol"
 )
 
+// readFile is indirection for os.ReadFile so unit tests can inject fake /proc
+// and /sys payloads without touching the filesystem.
 var readFile = os.ReadFile
 
+// Poller is implemented by syspoll monitors that sample a single metric on
+// demand.
 type Poller interface {
 	Poll() (model.Reading, error)
 }
 
-// Start launches a polling goroutine for evrey enabled syspoll module in cfg.
-// It returns a wait function or stops automatically when ctx is canceled.
-func Start(
-	ctx context.Context,
-	cfg config.Config,
-	cmds chan<- protocol.Command,
-) {
-	var wg sync.WaitGroup
-
-	for name, mCfg := range cfg.Modules {
-		if mCfg.Enabled || mCfg.Driver != "syspoll" {
-			continue
-		}
-
-		poller, ok := buildReader(name, mCfg)
-		if !ok {
-			log.Printf("monitor: unknown syspoll module %q, skipping", name)
-			continue
-		}
-
-		interval := time.Duration(mCfg.IntervalMs) * time.Millisecond
-		if interval <= 0 {
-			interval = 2 * time.Second
-		}
-
-		wg.Add(1)
-		go func(modName string, p Poller, every time.Duration) {
-			defer wg.Done()
-			runPoller(ctx, modName, p, every, cmds)
-		}(name, poller, interval)
-	}
-
-	go func() {
-		<-ctx.Done()
-		wg.Wait()
-	}()
+// Manager owns the lifecycle of all active syspoll monitor goroutines.  All
+// cancellation and waitgroup coordination happens inside Run, so no mutex is
+// required.
+type Manager struct {
+	cmds     chan<- protocol.Command
+	reloadCh chan config.Config
 }
 
-// runPoller polls immediately on startup, then on every tick.
+// NewManager returns a Manager that forwards monitor readings into cmds.
+func NewManager(cmds chan<- protocol.Command) *Manager {
+	return &Manager{
+		cmds:     cmds,
+		reloadCh: make(chan config.Config, 1),
+	}
+}
+
+// Reload requests a monitor restart with cfg without blocking the caller.
+// Because reloadCh has buffer size 1, rapid reloads (e.g., repeated SIGHUPs)
+// drop the stale queued config and coalesce to the latest one.
+func (m *Manager) Reload(cfg config.Config) {
+	select {
+	case m.reloadCh <- cfg:
+	default:
+		// Replace the queued config with newest one.
+		select {
+		case <-m.reloadCh:
+		default:
+		}
+		m.reloadCh <- cfg
+	}
+}
+
+// Run starts pollers for initial and then loops until ctx is canceled.
+// On each reload request, it cancels the current generation of pollers, waits
+// for them to exit so keys never overlap, and spawns the new set.
+func (m *Manager) Run(ctx context.Context, initial config.Config) {
+	var (
+		childCancel context.CancelFunc
+		wg          sync.WaitGroup
+	)
+
+	stopCurrent := func() {
+		if childCancel != nil {
+			childCancel()
+			wg.Wait()
+			childCancel = nil
+		}
+	}
+
+	startNew := func(cfg config.Config) {
+		childCtx, cancel := context.WithCancel(ctx)
+		childCancel = cancel
+
+		for name, mCfg := range cfg.Modules {
+			if !mCfg.Enabled || mCfg.Driver != "syspoll" {
+				continue
+			}
+			poller, ok := buildPoller(name, mCfg)
+			if !ok {
+				log.Printf(
+					"monitor: unknown syspoll module %q, skipping",
+					name,
+				)
+				continue
+			}
+			interval := time.Duration(mCfg.IntervalMs) * time.Millisecond
+			if interval <= 0 {
+				interval = 2 * time.Second
+			}
+
+			wg.Add(1)
+			go func(modName string, p Poller, every time.Duration) {
+				defer wg.Done()
+				runPoller(childCtx, modName, p, every, m.cmds)
+			}(name, poller, interval)
+		}
+	}
+
+	// Initial startup.
+	startNew(initial)
+	defer stopCurrent()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case newCfg := <-m.reloadCh:
+			stopCurrent()
+			startNew(newCfg)
+		}
+	}
+}
+
+// runPoller samples p immediately on startup, then once every interval until
+// ctx is canceled. Read errors are logged and skipped without stopping the loop.
 func runPoller(
 	ctx context.Context,
 	name string,
@@ -71,6 +133,8 @@ func runPoller(
 			return
 		}
 
+		// Encode optional state after the value so Store's parseReading
+		// reconstructs Value, Percent, and State cleanly.
 		val := reading.Value
 		if reading.State != "" {
 			val = val + " " + reading.State
@@ -104,8 +168,9 @@ func runPoller(
 	}
 }
 
-// buildReader maps a [module.<name>] entry to its concrete Poller.
-func buildReader(name string, cfg config.ModuleConfig) (Poller, bool) {
+// buildPoller maps a [module.<name>] config block to its concrete Poller.
+// It returns false for unrecognized module names so callers can log and skip.
+func buildPoller(name string, cfg config.ModuleConfig) (Poller, bool) {
 	key := cfg.Key
 	if key == "" {
 		key = name

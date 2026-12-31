@@ -42,12 +42,13 @@ func (m *MemMonitor) Poll() (model.Reading, error) {
 	}
 
 	usedKB := totalKB - availKB
+	usedGiB := float64(usedKB) / (1024.0 * 1024.0)
 	pct := (float64(usedKB) / float64(totalKB)) * 100.0
 
 	return model.Reading{
 		Key:        m.Key,
-		Value:      fmt.Sprintf("%.0f", pct),
-		Percent:    pct,
+		Value:      fmt.Sprintf("%.1f", usedGiB), // e.g., "4.2"
+		Percent:    pct,                          // keeps thresholds working!
 		HasPercent: true,
 	}, nil
 }
