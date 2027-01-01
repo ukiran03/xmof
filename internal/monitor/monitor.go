@@ -24,6 +24,12 @@ type Poller interface {
 	Poll() (model.Reading, error)
 }
 
+// Runner is implemented by event-driven monitors that block until ctx is
+// canceled.
+type Runner interface {
+	Run(ctx context.Context, cmds chan<- protocol.Command)
+}
+
 // Manager owns the lifecycle of all active syspoll monitor goroutines.  All
 // cancellation and waitgroup coordination happens inside Run, so no mutex is
 // required.
@@ -102,6 +108,15 @@ func (m *Manager) Run(ctx context.Context, initial config.Config) {
 					defer wg.Done()
 					runPoller(childCtx, modName, p, every, m.cmds)
 				}(name, poller, interval)
+
+			case "event":
+				if runner, ok := buildRunner(name, mCfg); ok {
+					wg.Add(1)
+					go func(r Runner) {
+						defer wg.Done()
+						r.Run(childCtx, m.cmds)
+					}(runner)
+				}
 
 			case "external":
 				// If a built-in poller exists for this external module
@@ -201,6 +216,20 @@ func buildPoller(name string, cfg config.ModuleConfig) (Poller, bool) {
 		return &BatMonitor{Key: key, Device: cfg.Device}, true
 	case "brightness":
 		return &BrightnessMonitor{Key: key, Device: cfg.Device}, true
+	default:
+		return nil, false
+	}
+}
+
+func buildRunner(name string, cfg config.ModuleConfig) (Runner, bool) {
+	key := cfg.Key
+	if key == "" {
+		key = name
+	}
+
+	switch name {
+	case "volume", "vol":
+		return &VolumeMonitor{Key: key, Sink: cfg.Sink}, true
 	default:
 		return nil, false
 	}
