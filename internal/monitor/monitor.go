@@ -78,27 +78,39 @@ func (m *Manager) Run(ctx context.Context, initial config.Config) {
 		childCancel = cancel
 
 		for name, mCfg := range cfg.Modules {
-			if !mCfg.Enabled || mCfg.Driver != "syspoll" {
+			if !mCfg.Enabled {
 				continue
-			}
-			poller, ok := buildPoller(name, mCfg)
-			if !ok {
-				log.Printf(
-					"monitor: unknown syspoll module %q, skipping",
-					name,
-				)
-				continue
-			}
-			interval := time.Duration(mCfg.IntervalMs) * time.Millisecond
-			if interval <= 0 {
-				interval = 2 * time.Second
 			}
 
-			wg.Add(1)
-			go func(modName string, p Poller, every time.Duration) {
-				defer wg.Done()
-				runPoller(childCtx, modName, p, every, m.cmds)
-			}(name, poller, interval)
+			switch mCfg.Driver {
+			case "syspoll":
+				poller, ok := buildPoller(name, mCfg)
+				if !ok {
+					log.Printf(
+						"monitor: unknown syspoll module %q, skipping",
+						name,
+					)
+					continue
+				}
+				interval := time.Duration(mCfg.IntervalMs) * time.Millisecond
+				if interval <= 0 {
+					interval = 2 * time.Second
+				}
+
+				wg.Add(1)
+				go func(modName string, p Poller, every time.Duration) {
+					defer wg.Done()
+					runPoller(childCtx, modName, p, every, m.cmds)
+				}(name, poller, interval)
+
+			case "external":
+				// If a built-in poller exists for this external module
+				// (e.g. brightness), seed it once on startup/reload without
+				// starting a goroutine.
+				if poller, ok := buildPoller(name, mCfg); ok {
+					emitOnce(childCtx, name, poller, m.cmds)
+				}
+			}
 		}
 	}
 
@@ -126,34 +138,8 @@ func runPoller(
 	interval time.Duration,
 	cmds chan<- protocol.Command,
 ) {
-	emit := func() {
-		reading, err := p.Poll()
-		if err != nil {
-			log.Printf("monitor %s: read error: %v", name, err)
-			return
-		}
-
-		// Encode optional state after the value so Store's parseReading
-		// reconstructs Value, Percent, and State cleanly.
-		val := reading.Value
-		if reading.State != "" {
-			val = val + " " + reading.State
-		}
-
-		cmd := protocol.Command{
-			Verb:  protocol.VerbSet,
-			Key:   reading.Key,
-			Value: val,
-		}
-
-		select {
-		case cmds <- cmd:
-		case <-ctx.Done():
-		}
-	}
-
 	// Populate the bar immediately instead of waiting for the first tick.
-	emit()
+	emitOnce(ctx, name, p, cmds)
 
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -163,8 +149,38 @@ func runPoller(
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			emit()
+			emitOnce(ctx, name, p, cmds)
 		}
+	}
+}
+
+// emitOnce polls p once and sends the reading into cmds.
+func emitOnce(
+	ctx context.Context,
+	name string,
+	p Poller,
+	cmds chan<- protocol.Command,
+) {
+	reading, err := p.Poll()
+	if err != nil {
+		log.Printf("monitor %s: read error: %v", name, err)
+		return
+	}
+
+	// Encode optional state after the value so Store's parseReading
+	// reconstructs Value, Percent, and State cleanly.
+	val := reading.Value
+	if reading.State != "" {
+		val = val + " " + reading.State
+	}
+
+	select {
+	case cmds <- protocol.Command{
+		Verb:  protocol.VerbSet,
+		Key:   reading.Key,
+		Value: val,
+	}:
+	case <-ctx.Done():
 	}
 }
 
@@ -183,6 +199,8 @@ func buildPoller(name string, cfg config.ModuleConfig) (Poller, bool) {
 		return &MemMonitor{Key: key}, true
 	case "battery", "bat":
 		return &BatMonitor{Key: key, Device: cfg.Device}, true
+	case "brightness":
+		return &BrightnessMonitor{Key: key, Device: cfg.Device}, true
 	default:
 		return nil, false
 	}
