@@ -127,10 +127,19 @@ func (m *VolumeMonitor) pollOnceCtx(
 	if strings.Contains(strings.ToLower(string(muteOut)), "yes") {
 		state = "muted"
 	} else {
+		targetSink := sink
+		if targetSink == "@DEFAULT_SINK@" {
+			if defOut, err := exec.CommandContext(
+				ctx, "pactl", "get-default-sink",
+			).Output(); err == nil {
+				targetSink = strings.TrimSpace(string(defOut))
+			}
+		}
+
 		if sinkOut, err := exec.CommandContext(
 			ctx, "pactl", "list", "sinks",
 		).Output(); err == nil {
-			state = detectAudioMode(string(sinkOut))
+			state = detectAudioMode(string(sinkOut), targetSink)
 		}
 	}
 
@@ -143,24 +152,55 @@ func (m *VolumeMonitor) pollOnceCtx(
 	}, nil
 }
 
-// detectAudioMode inspects `pactl list sinks` for the active port/device.
-func detectAudioMode(out string) string {
-	lower := strings.ToLower(out)
-	for line := range strings.SplitSeq(lower, "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "active port:") {
+// detectAudioMode inspects only the sink block matching targetSink in
+// `pactl list sinks` so idle Bluetooth or HDMI sinks don't interfere.
+func detectAudioMode(out, targetSink string) string {
+	target := strings.ToLower(strings.TrimSpace(targetSink))
+	inTarget := false
+	isBluez := false
+
+	for line := range strings.SplitSeq(strings.ToLower(out), "\n") {
+		trimmed := strings.TrimSpace(line)
+
+		if strings.HasPrefix(trimmed, "sink #") {
+			// If we already finished scanning the matching sink block, stop.
+			if inTarget {
+				break
+			}
+			isBluez = false
+			continue
+		}
+
+		if strings.HasPrefix(trimmed, "name:") {
+			name := strings.TrimSpace(strings.TrimPrefix(trimmed, "name:"))
+			inTarget = target == "" || name == target
+			if inTarget && strings.Contains(name, "bluez") {
+				isBluez = true
+			}
+			continue
+		}
+
+		if !inTarget {
+			continue
+		}
+
+		if isBluez {
+			return "bluetooth"
+		}
+
+		if strings.HasPrefix(trimmed, "active port:") {
 			switch {
-			case strings.Contains(line, "headphone"),
-				strings.Contains(line, "headset"):
+			case strings.Contains(trimmed, "headphone"),
+				strings.Contains(trimmed, "headset"):
 				return "headphones"
-			case strings.Contains(line, "speaker"):
+			case strings.Contains(trimmed, "speaker"):
 				return "speaker"
 			}
 		}
-		if strings.HasPrefix(line, "name:") &&
-			strings.Contains(line, "bluez") {
-			return "bluetooth"
-		}
+	}
+
+	if isBluez {
+		return "bluetooth"
 	}
 	return "speaker"
 }
