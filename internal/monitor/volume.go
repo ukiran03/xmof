@@ -171,8 +171,8 @@ func detectAudioMode(out, targetSink string) string {
 			continue
 		}
 
-		if strings.HasPrefix(trimmed, "name:") {
-			name := strings.TrimSpace(strings.TrimPrefix(trimmed, "name:"))
+		if after, ok := strings.CutPrefix(trimmed, "name:"); ok {
+			name := strings.TrimSpace(after)
 			inTarget = target == "" || name == target
 			if inTarget && strings.Contains(name, "bluez") {
 				isBluez = true
