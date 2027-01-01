@@ -53,10 +53,17 @@ func ResolveStyle(
 		IconFont:  cfg.DefaultIconFont,
 	}
 
-	// Layer 2: highest MinPercent threshold, satisfies r.Percent >= MinPercent.
-	// Searching for the best match here means thresholds in config.toml don't
-	// even have to be pre-sorted.
-	if r.HasPercent && len(cfg.Thresholds) > 0 {
+	// Layer 2: state override
+	skipThresholds := false
+	if r.State != "" && cfg.States != nil {
+		if st, ok := cfg.States[r.State]; ok {
+			out = mergeStyle(out, st)
+			skipThresholds = st.Override
+		}
+	}
+
+	// Layer 3: thresholds run unless the active state explicitly opted out.
+	if !skipThresholds && r.HasPercent && len(cfg.Thresholds) > 0 {
 		var best *config.Threshold
 		for i := range cfg.Thresholds {
 			t := &cfg.Thresholds[i]
@@ -68,13 +75,6 @@ func ResolveStyle(
 		}
 		if best != nil {
 			out = mergeStyle(out, best.VisualStyle)
-		}
-	}
-
-	// Layer 3: state override (e.g., "charging", "muted").
-	if r.State != "" && cfg.States != nil {
-		if st, ok := cfg.States[r.State]; ok {
-			out = mergeStyle(out, st)
 		}
 	}
 

@@ -11,6 +11,7 @@ type VisualStyle struct {
 	IconColor string `toml:"icon_color"`
 	TextColor string `toml:"text_color"`
 	IconFont  int    `toml:"icon_font"` // 0 = default, 1 = iconFont, 2 = faFont
+	Override  bool   `toml:"override"`  // if true, this state skips thresholds
 }
 
 // Threshold applies a VisualStyle override when Reading.Percent >= MinPercent.
